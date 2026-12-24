@@ -1,4 +1,5 @@
-import random
+import hashlib
+import secrets
 import time
 from datetime import datetime, timedelta, timezone
 from firebase_admin import firestore
@@ -14,11 +15,12 @@ def process_pairing_requests():
     for doc in docs:
         data = doc.to_dict()
         patient_uid = data.get("uid")
-        code = f"{random.randint(100000, 999999)}"
+        code = f"{secrets.randbelow(900000) + 100000}"
+        code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
         expires_at = datetime.now(timezone.utc) + timedelta(minutes=10)
 
         # Store code in admin-only collection
-        db.collection("pairingCodes").document(code).set({
+        db.collection("pairingCodes").document(code_hash).set({
             "patientUid": patient_uid,
             "expiresAt": expires_at,
             "used": False
@@ -30,7 +32,7 @@ def process_pairing_requests():
             "code": code,
             "expiresAt": expires_at
         })
-        print(f"[Pairing] Generated code {code} for patient {patient_uid}")
+        print("[Pairing] Generated a short-lived pairing code.")
 
 def process_link_requests():
     """Validates pairing code and links caregiver UID to patient profile."""
@@ -40,18 +42,19 @@ def process_link_requests():
         caregiver_uid = data.get("uid")
         code = str(data.get("code", "")).strip()
 
-        code_ref = db.collection("pairingCodes").document(code)
+        code_hash = hashlib.sha256(code.encode("utf-8")).hexdigest()
+        code_ref = db.collection("pairingCodes").document(code_hash)
         code_snap = code_ref.get()
 
         if not code_snap.exists:
             doc.reference.update({"status": "error", "error": "Invalid code"})
-            print(f"[Link] Invalid code {code} from {caregiver_uid}")
+            print("[Link] Rejected an invalid pairing code.")
             continue
 
         code_data = code_snap.to_dict()
         if code_data.get("used") or code_data.get("expiresAt") < datetime.now(timezone.utc):
             doc.reference.update({"status": "error", "error": "Code expired or already used"})
-            print(f"[Link] Expired/used code {code} from {caregiver_uid}")
+            print("[Link] Rejected an expired or already-used pairing code.")
             continue
 
         patient_uid = code_data.get("patientUid")
@@ -63,7 +66,7 @@ def process_link_requests():
 
         code_ref.update({"used": True})
         doc.reference.update({"status": "completed", "patientUid": patient_uid})
-        print(f"[Link] Linked caregiver {caregiver_uid} to patient {patient_uid}")
+        print("[Link] A caregiver account was linked to a patient.")
 
 def process_assistant_requests():
     """Processes pending Gemini AI queries and writes replies back to Firestore."""
